@@ -32,6 +32,7 @@ DNAi is a free, open-source tool for the automated analysis of DNA fiber spreadi
 - **Batch processing** — Queue multiple whole-slide images and receive automatically produced measurements and charts.
 - **Cross-platform support** — Validated on images from Zeiss, Leica, and DeltaVision microscopes, including S1 nuclease assays.
 - **Multiple interfaces** — Web-based GUI (Streamlit), Python API, Docker, and Google Colab.
+- **Review in Didascalie** — Export a batch analysis as a [Didascalie](https://didascalie.readthedocs.io/) project to inspect and correct the fibers by hand.
 
 
 ![DNAi GUI](imgs/screenshot.png)
@@ -123,6 +124,43 @@ double = fibers.only_double_copy()
 # Keep only bidirectional origins (three-segment fibers)
 triple = fibers.only_triple_copy()
 ```
+
+## Reviewing results in Didascalie
+
+[Didascalie](https://didascalie.readthedocs.io/) is an image annotation application. DNAi can write the results of a batch analysis as a Didascalie project (a `.dida` file), so you can look at every detected fiber on its image and correct the masks with Didascalie's drawing tools.
+
+### Exporting
+
+On the **Analysis** page, above **Run Segmentation**:
+
+1. Tick **Export to Didascalie**.
+2. Choose the **project file name** (`.dida` is added) and the **folder** to save it in. By default this is the folder that holds your images.
+3. Optionally rename the two labels (**CldU** and **IdU** by default) and set the **mask line width** (3 px by default).
+4. Press **Run Segmentation**. The project is written when the segmentation finishes. Tick **Overwrite** to replace an existing file.
+
+Then open the `.dida` file in Didascalie **1.4.0 or later**.
+
+### What the project contains
+
+- One sequence per image, named after the file.
+- The fibers DNAi kept, after error detection and your manual overrides from the Viewer, drawn as masks on two labels: one per analog, in your analog colors.
+
+### The images are not copied into the project
+
+The `.dida` file records only the folder that holds your images and the path of each image inside that folder. This keeps the project small, even for large mosaics, but it means:
+
+- **Keep the images where they are.** If you move or rename the folder, Didascalie asks for its new location when you open the project.
+- **To share the project, share the image folder with it.**
+
+There is one exception. An image assembled from **two files, one per analog** ("one folder per analog" on the Load page) cannot be pointed to as a single file, so the image DNAi analysed is stored inside the project as a PNG.
+
+### Microscopy files (CZI, ND2, DV…)
+
+Didascalie reads these from the original files through its Bio-Formats bridge. The first time you open the project, Didascalie converts them one after the other in the background, shown as **Converting microscopy files** in its toolbar. This takes from a few seconds to about half a minute per file for large mosaics. The project is usable meanwhile; a frame not converted yet opens once its turn comes. Converted images are cached, so later openings are immediate. Each image keeps the channel names and colors stored in the file.
+
+Didascalie checks that each image it reads has the size the masks were drawn at, and refuses an image that does not match instead of showing misaligned masks. This can happen with **multi-position ND2 files**, which DNAi stitches itself.
+
+The export uses [pydidascalie](https://github.com/ClementPla/pydidascalie), which is installed with DNAi.
 
 ## Supported File Formats
 

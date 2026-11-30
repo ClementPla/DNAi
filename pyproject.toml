@@ -61,6 +61,10 @@ dependencies = [
     "numba>=0.59.0",
     "psutil>=5.9.0",
     "nd2>=0.11.3",
+    # Didascalie export (.dida projects); not on PyPI, installed from GitHub
+    "didascalie @ git+https://github.com/ClementPla/pydidascalie.git",
+    "pillow>=10.0.0",  # used by pydidascalie, which does not declare it
+
     # Misc
     "catppuccin>=2.0.0",
     "python-dotenv>=1.0.0",  # Note: 'dotenv' is a different package

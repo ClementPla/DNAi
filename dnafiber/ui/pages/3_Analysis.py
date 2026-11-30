@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import streamlit as st
 import torch
 import pandas as pd
@@ -35,6 +37,14 @@ from dnafiber.ui.components import (
 )
 from dnafiber.ui.utils import build_inference_id
 from dnafiber.ui.consts import DefaultValues as DV
+from dnafiber.data.export.didascalie import (
+    DIDASCALIE_DOCS_URL,
+    ExportItem,
+    dida_path,
+    export_to_didascalie,
+    frame_storage,
+    image_folder,
+)
 
 
 retain_session_state(st.session_state)
@@ -215,7 +225,152 @@ def infer(
         results = results.filter_errors(prediction_threshold)
     df = show_fibers_cacheless(results, overrides=get_overrides(inference_id))
     df["image_name"] = entry["display_name"]
-    return df
+    h, w = image.shape[:2]
+    return df, results, (h, w)
+
+
+def _image_loader(entry, file_id):
+    """The analysed image, re-read only if the export needs to embed it."""
+    pixel_size = st.session_state.get("pixel_size", DV.PIXEL_SIZE)
+    clarity = st.session_state.get("clarity", DV.CLARITY)
+    strategy = st.session_state.get("multitile_strategy", "compact")
+
+    def load():
+        return get_image_from_entry(
+            entry,
+            pixel_size=pixel_size,
+            clarity=clarity,
+            id=file_id,
+            multitile_strategy=strategy,
+        )
+
+    return load
+
+
+# ---------------------------------------------------------------------------
+# Didascalie export
+# ---------------------------------------------------------------------------
+
+
+def didascalie_options(entries):
+    """Options of the export; returns the .dida path, or None when off."""
+    enabled = st.checkbox(
+        f"Export to [Didascalie]({DIDASCALIE_DOCS_URL})",
+        key="didascalie_export",
+        help="Write the segmentation as a Didascalie project (.dida), to review "
+        "and correct the fibers in the Didascalie annotation application.",
+    )
+    if not enabled:
+        return None
+
+    folder = image_folder(entries)
+    storages = [frame_storage(e) for e in entries]
+    n_embedded = sum(s.kind == "embedded" for s in storages)
+    n_microscopy = sum(s.kind == "microscopy" for s in storages)
+
+    cols = st.columns([2, 3])
+    with cols[0]:
+        name = st.text_input(
+            "Project file name",
+            value=st.session_state.get("didascalie_name", "dnai_results"),
+            key="didascalie_name",
+            help="Name of the .dida file; the extension is added.",
+        )
+    with cols[1]:
+        out_dir = st.text_input(
+            "Save in folder",
+            value=st.session_state.get(
+                "didascalie_dir", str(folder) if folder else str(Path.cwd())
+            ),
+            key="didascalie_dir",
+            help="Folder the .dida file is written to. By default, the folder "
+            "holding the images.",
+        )
+    cols = st.columns(3)
+    with cols[0]:
+        st.text_input("First analog label", value="CldU", key="didascalie_label_1")
+    with cols[1]:
+        st.text_input("Second analog label", value="IdU", key="didascalie_label_2")
+    with cols[2]:
+        st.number_input(
+            "Mask line width (px)",
+            min_value=1,
+            max_value=15,
+            value=3,
+            key="didascalie_width",
+            help="Width each fiber is drawn with in the masks.",
+        )
+    st.checkbox("Overwrite the file if it exists", key="didascalie_overwrite")
+
+    try:
+        target = dida_path(out_dir, name)
+    except ValueError as e:
+        st.error(str(e))
+        return None
+
+    if folder is not None:
+        st.info(
+            f"**The images are not copied into the .dida file.** It only records "
+            f"the image folder `{folder}` and the path of each image relative to "
+            f"it. Keep the images in that folder: if you move or rename it, "
+            f"Didascalie asks for its new location when the project is opened."
+        )
+    if n_microscopy:
+        st.caption(
+            f"{n_microscopy} microscopy file(s) (CZI, ND2, DV…) are read by "
+            f"Didascalie 1.4.0 or later from the original file, converting them in "
+            f"the background the first time the project is opened."
+        )
+    if n_embedded:
+        st.warning(
+            f"{n_embedded} image(s) are assembled from two files (one per analog). "
+            f"A frame can point to only one file, so these are embedded in the "
+            f".dida file as a PNG of the image DNAi analysed."
+        )
+    st.caption(f"Will be written to `{target}` when you run the segmentation.")
+    return target
+
+
+def write_didascalie(target, items):
+    if target.exists() and not st.session_state.get("didascalie_overwrite"):
+        st.error(
+            f"`{target}` already exists. Tick **Overwrite** or choose another name."
+        )
+        return
+    bar = st.progress(0, text="Writing Didascalie project...")
+
+    def progress(i, n, name):
+        bar.progress(i / max(n, 1), text=f"Writing Didascalie project: {name}")
+
+    try:
+        report = export_to_didascalie(
+            target,
+            items,
+            label_names=(
+                st.session_state.get("didascalie_label_1") or "CldU",
+                st.session_state.get("didascalie_label_2") or "IdU",
+            ),
+            label_colors=(
+                st.session_state.get("color_analog_1", DV.COLOR_ANALOG_1),
+                st.session_state.get("color_analog_2", DV.COLOR_ANALOG_2),
+            ),
+            fiber_width=int(st.session_state.get("didascalie_width", 3)),
+            overwrite=bool(st.session_state.get("didascalie_overwrite")),
+            progress=progress,
+        )
+    except Exception as e:
+        bar.empty()
+        st.error(f"Didascalie export failed: {e}")
+        return
+    bar.empty()
+    n = report.referenced + report.microscopy + len(report.embedded)
+    st.success(
+        f"Didascalie project written to `{report.path}` ({n} image(s): "
+        f"{report.referenced + report.microscopy} referenced, "
+        f"{len(report.embedded)} embedded)."
+    )
+    for error in report.errors:
+        st.error(f"Not exported: {error}")
 
 
 def run_inference(model_name, use_tta=DV.USE_TTA, use_correction=DV.USE_CORRECTION):
@@ -232,6 +387,7 @@ def run_inference(model_name, use_tta=DV.USE_TTA, use_correction=DV.USE_CORRECTI
     diag_container = create_diagnostics_container()
     all_entries = st.session_state.files_uploaded
     all_results = []
+    export_items = []
     n_applied = 0
     mismatched = []
 
@@ -262,7 +418,7 @@ def run_inference(model_name, use_tta=DV.USE_TTA, use_correction=DV.USE_CORRECTI
         if n_other:
             mismatched.append(f"{filename} ({n_other})")
         try:
-            df = infer(
+            df, fibers, (h, w) = infer(
                 entry,
                 model,
                 use_tta=use_tta,
@@ -277,6 +433,15 @@ def run_inference(model_name, use_tta=DV.USE_TTA, use_correction=DV.USE_CORRECTI
             st.error(f"Error processing {filename}: {e}")
             continue
         all_results.append(df)
+        export_items.append(
+            ExportItem(
+                entry=entry,
+                fibers=fibers,
+                height=h,
+                width=w,
+                image=_image_loader(entry, file_id),
+            )
+        )
         my_bar.progress(i / len(all_entries), text=f"{filename} done")
 
     if not all_results:
@@ -291,6 +456,7 @@ def run_inference(model_name, use_tta=DV.USE_TTA, use_correction=DV.USE_CORRECTI
 
     my_bar.empty()
     st.session_state.results = pd.DataFrame(results_dict)
+    st.session_state.didascalie_items = export_items
     st.session_state.results_overrides_signature = all_overrides_signature()
     if n_applied:
         st.info(f"Applied {n_applied} manual override(s) made in the Viewer.")
@@ -319,6 +485,8 @@ if st.session_state.get("files_uploaded", None):
 
     with tab_segmentation:
         st.subheader("Segmentation")
+        with st.container(border=True):
+            didascalie_target = didascalie_options(st.session_state.files_uploaded)
         if run_segmentation:
             run_inference(
                 model_name=model_name,
@@ -327,6 +495,10 @@ if st.session_state.get("files_uploaded", None):
                     "use_error_detection_model", DV.USE_CORRECTION
                 ),
             )
+            if didascalie_target is not None and st.session_state.get(
+                "didascalie_items"
+            ):
+                write_didascalie(didascalie_target, st.session_state.didascalie_items)
             st.balloons()
         if st.session_state.get("results", None) is not None:
             if (
